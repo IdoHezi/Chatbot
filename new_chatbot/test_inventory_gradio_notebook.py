@@ -1,6 +1,7 @@
 """Static and syntax checks for the Colab-hosted Gradio interface."""
 
 import json
+import ast
 from pathlib import Path
 import unittest
 
@@ -34,6 +35,8 @@ class InventoryLabNotebookTests(unittest.TestCase):
         self.assertIn('title="Inventory Lab"', self.all_source)
         self.assertIn("direction: rtl", self.all_source)
         self.assertIn("primary_hue=\"teal\"", self.all_source)
+        self.assertIn("background: #f4f7f8", self.all_source)
+        self.assertNotIn("background: #0b1220", self.all_source)
         self.assertIn("התאריך המדומה", self.all_source)
         self.assertIn("יתרת תקציב", self.all_source)
         self.assertIn("מצב מלאי", self.all_source)
@@ -63,9 +66,42 @@ class InventoryLabNotebookTests(unittest.TestCase):
     def test_tool_activity_is_visible_without_model_reasoning(self):
         self.assertIn("_tool_call_chat_message", self.all_source)
         self.assertIn("_tool_result_chat_message", self.all_source)
+        self.assertIn("_append_trace_events", self.all_source)
+        self.assertIn("_trace_markdown", self.all_source)
+        self.assertIn('elem_id="agent-trace-log"', self.all_source)
+        self.assertIn("trace_state = gr.State([])", self.all_source)
+        self.assertIn("מה הסוכן עושה", self.all_source)
         self.assertNotIn("encrypted_content", self.all_source)
         self.assertIn("api_visibility=\"private\"", self.all_source)
         self.assertIn("share=True", self.all_source)
+
+    def test_trace_formatter_shows_tool_name_arguments_and_result(self):
+        class FakeAIMessage:
+            def __init__(self, tool_calls, content=""):
+                self.tool_calls = tool_calls
+                self.content = content
+
+        class FakeToolMessage:
+            name = "list_inventory"
+            content = {"sku": "PAPER-A4", "on_hand_units": 12}
+
+        tree = ast.parse(self.sources[35])
+        wanted = {"_gradio_content_text", "_pretty_tool_result", "_append_trace_events", "_trace_markdown"}
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
+        namespace = {"json": json, "AIMessage": FakeAIMessage, "ToolMessage": FakeToolMessage}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "trace-helpers", "exec"), namespace)
+
+        events = []
+        namespace["_append_trace_events"](
+            events, FakeAIMessage([{"name": "list_inventory", "args": {"sku": "PAPER-A4"}}])
+        )
+        namespace["_append_trace_events"](events, FakeToolMessage())
+        rendered = namespace["_trace_markdown"](events)
+
+        self.assertEqual([event["kind"] for event in events], ["call", "result"])
+        self.assertIn("list_inventory", rendered)
+        self.assertIn("PAPER-A4", rendered)
+        self.assertIn("12", rendered)
 
 
 if __name__ == "__main__":
