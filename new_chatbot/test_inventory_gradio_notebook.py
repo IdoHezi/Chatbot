@@ -39,6 +39,13 @@ class InventoryLabNotebookTests(unittest.TestCase):
         self.assertIn("מצב מלאי", self.all_source)
         self.assertIn("Respond in Hebrew unless the user asks for another language.", self.all_source)
 
+    def test_gradio_6_api_places_chat_and_theme_options_correctly(self):
+        self.assertNotIn('type="messages"', self.all_source)
+        self.assertIn('with gr.Blocks(title="Inventory Lab", analytics_enabled=False)', self.all_source)
+        launch_cell = self.sources[-1]
+        self.assertIn("theme=GRADIO_THEME", launch_cell)
+        self.assertIn("css=GRADIO_CSS", launch_cell)
+
     def test_same_graph_and_checkpoint_restore_are_used(self):
         self.assertIn("AGENT.stream(", self.all_source)
         self.assertIn("AGENT.get_state(", self.all_source)
