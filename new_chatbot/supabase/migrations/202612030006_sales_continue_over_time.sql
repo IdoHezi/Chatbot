@@ -331,3 +331,5 @@ BEGIN
     END IF;
 END;
 $backfill$;
+
+NOTIFY pgrst, 'reload schema';
