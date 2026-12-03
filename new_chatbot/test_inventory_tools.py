@@ -61,6 +61,18 @@ class ArithmeticTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             average_daily_demand(rows, start, end, ["outside"], "PEN-BLU")
 
+    def test_unmet_demand_is_not_counted_as_sales(self):
+        rows = [
+            {"sale_id": "sold", "sku": "PAPER-A4", "sale_date": "2026-03-08",
+             "units": 20, "unmet_units": 0, "annotation": None},
+            {"sale_id": "stockout", "sku": "PAPER-A4", "sale_date": "2026-03-09",
+             "units": 0, "unmet_units": 22, "annotation": None},
+        ]
+        self.assertEqual(
+            average_daily_demand(rows, date(2026, 3, 8), date(2026, 3, 9), sku="PAPER-A4"),
+            Decimal("10"),
+        )
+
     def test_price_break_is_all_units(self):
         breaks = [{"minimum_quantity": 1, "unit_price": "1.00"},
                   {"minimum_quantity": 500, "unit_price": "0.95"}]

@@ -86,7 +86,8 @@ class InventoryLabNotebookTests(unittest.TestCase):
             content = {"sku": "PAPER-A4", "on_hand_units": 12}
 
         tree = ast.parse(self.sources[35])
-        wanted = {"_gradio_content_text", "_pretty_tool_result", "_append_trace_events", "_trace_markdown"}
+        wanted = {"_gradio_content_text", "_text_from_content_blocks", "_format_agent_answer",
+                  "_pretty_tool_result", "_append_trace_events", "_trace_markdown"}
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
         namespace = {"json": json, "AIMessage": FakeAIMessage, "ToolMessage": FakeToolMessage}
         exec(compile(ast.Module(body=functions, type_ignores=[]), "trace-helpers", "exec"), namespace)
@@ -102,6 +103,28 @@ class InventoryLabNotebookTests(unittest.TestCase):
         self.assertIn("list_inventory", rendered)
         self.assertIn("PAPER-A4", rendered)
         self.assertIn("12", rendered)
+
+    def test_agent_answer_unwraps_text_and_formats_inventory_as_list(self):
+        tree = ast.parse(self.sources[35])
+        wanted = {"_gradio_content_text", "_text_from_content_blocks", "_format_agent_answer"}
+        functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in wanted]
+        namespace = {"json": json}
+        exec(compile(ast.Module(body=functions, type_ignores=[]), "answer-helpers", "exec"), namespace)
+        wrapped = {
+            "type": "text",
+            "text": chr(10).join([
+                "מלאי הביטחון לכל מוצר:",
+                "| מוצר | מק״ט | מלאי ביטחון |",
+                "|---|---|---:|",
+                "| נייר צילום A4 | PAPER-A4 | 40 קופסאות |",
+            ]),
+            "id": "hidden-message-id",
+            "phase": "final_answer",
+        }
+        rendered = namespace["_format_agent_answer"](wrapped)
+        self.assertIn("**נייר צילום A4** (`PAPER-A4`) — **40 קופסאות**", rendered)
+        self.assertNotIn("hidden-message-id", rendered)
+        self.assertNotIn('"type"', rendered)
 
 
 if __name__ == "__main__":

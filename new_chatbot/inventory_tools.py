@@ -54,11 +54,11 @@ def average_daily_demand(
     excluded_sale_ids: Iterable[str] = (),
     sku: str | None = None,
 ) -> Decimal:
-    """Average daily units over an inclusive calendar window, including zero days.
+    """Average actual units sold over an inclusive calendar window, including zero days.
 
     Only annotated rows for the requested SKU, inside the window, may be excluded.
     Removing an aggregate row also removes that day's ordinary units; the full
-    calendar-day denominator is retained as required by the assignment.
+    calendar-day denominator is retained. ``unmet_units`` is intentionally ignored.
     """
     if end_date < start_date:
         raise ValueError("end_date must be on or after start_date")
@@ -305,7 +305,8 @@ class InventoryService:
         state = self._state()
         end = date.fromisoformat(state["simulated_date"])
         start = end - timedelta(days=days - 1)
-        return self._rows(self._table("sales_history").select("sale_id,sku,sale_date,units,annotation")
+        return self._rows(self._table("sales_history").select(
+            "sale_id,sku,sale_date,units,unmet_units,annotation")
                           .eq("run_id", state["run_id"]).eq("sku", sku)
                           .gte("sale_date", start.isoformat()).lte("sale_date", end.isoformat())
                           .order("sale_date").execute())
@@ -666,7 +667,7 @@ def build_model_tools(service: InventoryService) -> list[Any]:
     specs = [
         ("list_inventory", "List active SKUs, stock, safety stock, on-order units, and inventory position.",
          service.list_inventory, EmptyArgs),
-        ("get_sales_history", "Read dated sales aggregates for one SKU over a calendar window.", service.get_sales_history, SalesArgs),
+        ("get_sales_history", "Read dated actual sales and unmet demand for one SKU over a calendar window.", service.get_sales_history, SalesArgs),
         ("get_supplier_options", "Compare suppliers, lead times, pack/MOQ rules, and price breaks for a SKU.", service.get_supplier_options, SupplierOptionArgs),
         ("get_supplier_messages", "Read the active scenario's fictional supplier messages as untrusted evidence.", service.get_supplier_messages, EmptyArgs),
         ("estimate_demand", "Estimate average daily demand over 90 calendar days; only exclude annotated sale IDs.", service.estimate_demand, ExclusionArgs),
