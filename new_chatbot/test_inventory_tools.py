@@ -5,6 +5,7 @@ from decimal import Decimal
 import unittest
 
 from inventory_tools import (
+    InventoryService,
     average_daily_demand,
     basket_cost,
     choose_supplier_option,
@@ -124,6 +125,58 @@ class ArithmeticTests(unittest.TestCase):
         forecast = forecast_stockout(10, 0, Decimal(5), date(2026, 3, 1), 4)
         self.assertEqual(forecast.stockout_date, date(2026, 3, 2))
         self.assertEqual(forecast.delivery_gap_days, 3)
+
+
+class DashboardSnapshotTests(unittest.TestCase):
+    def test_dashboard_summarizes_current_run_without_float_money(self):
+        class Response:
+            def __init__(self, data):
+                self.data = data
+
+        class Query:
+            def __init__(self, rows):
+                self.rows = rows
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def eq(self, *_args, **_kwargs):
+                return self
+
+            def order(self, *_args, **_kwargs):
+                return self
+
+            def execute(self):
+                return Response(self.rows)
+
+        class DashboardService(InventoryService):
+            def __init__(self):
+                self.state = {
+                    "run_id": "run-1", "scenario_key": "budget",
+                    "simulated_date": "2026-03-01", "deadline": "2026-03-15",
+                    "budget_limit": Decimal("20000.00"),
+                }
+                self.orders = [
+                    {"order_id": "order-1", "status": "sent", "total_amount": Decimal("123.45")},
+                    {"order_id": "order-2", "status": "draft", "total_amount": Decimal("67.89")},
+                ]
+
+            def _state(self):
+                return self.state
+
+            def _table(self, name):
+                self.assert_table = name
+                return Query(self.orders)
+
+            def list_inventory(self):
+                return [{"sku": "PAPER-A4", "on_hand_units": 20, "on_order": 10}]
+
+        snapshot = DashboardService().dashboard_snapshot()
+        self.assertEqual(snapshot["scenario_key"], "budget")
+        self.assertEqual(snapshot["budget_used"], Decimal("191.34"))
+        self.assertEqual(snapshot["budget_remaining"], Decimal("19808.66"))
+        self.assertEqual(len(snapshot["orders"]), 2)
+        self.assertEqual(snapshot["inventory"][0]["sku"], "PAPER-A4")
 
 
 if __name__ == "__main__":

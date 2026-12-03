@@ -253,6 +253,29 @@ class InventoryService:
             raise RuntimeError("Inventory demo has not been initialized")
         return exact_json_numbers(rows[0])
 
+    def dashboard_snapshot(self) -> dict[str, Any]:
+        """Return one consistent read model for the human-facing dashboard."""
+        state = self._state()
+        orders = self._rows(
+            self._table("purchase_orders")
+            .select("order_id,supplier_id,status,created_on,due_on,sent_on,total_amount")
+            .eq("run_id", state["run_id"])
+            .order("created_on", desc=True)
+            .execute()
+        )
+        budget_used = sum((money(order["total_amount"]) for order in orders), ZERO)
+        budget_limit = money(state["budget_limit"])
+        return {
+            "scenario_key": state["scenario_key"],
+            "simulated_date": state["simulated_date"],
+            "deadline": state["deadline"],
+            "budget_limit": budget_limit,
+            "budget_used": money(budget_used),
+            "budget_remaining": money(max(ZERO, budget_limit - budget_used)),
+            "orders": orders,
+            "inventory": self.list_inventory(),
+        }
+
     @staticmethod
     def _rows(response: Any) -> list[dict[str, Any]]:
         return exact_json_numbers(list(response.data or []))

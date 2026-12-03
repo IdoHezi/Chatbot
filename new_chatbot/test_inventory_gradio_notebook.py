@@ -1,0 +1,65 @@
+"""Static and syntax checks for the Colab-hosted Gradio interface."""
+
+import json
+from pathlib import Path
+import unittest
+
+
+NOTEBOOK_PATH = Path(__file__).with_name("inventory_agent_colab_extended.ipynb")
+
+
+class InventoryLabNotebookTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.notebook = json.loads(NOTEBOOK_PATH.read_text(encoding="utf-8"))
+        cls.cells = cls.notebook["cells"]
+        cls.sources = ["".join(cell.get("source", [])) for cell in cls.cells]
+        cls.all_source = "\n".join(cls.sources)
+
+    def test_notebook_is_valid_and_all_outputs_are_clear(self):
+        self.assertEqual(self.notebook["nbformat"], 4)
+        for index, cell in enumerate(self.cells):
+            if cell["cell_type"] != "code":
+                continue
+            self.assertIsNone(cell.get("execution_count"), f"cell {index} has an execution count")
+            self.assertEqual(cell.get("outputs", []), [], f"cell {index} contains saved output")
+            source = "\n".join(
+                line for line in self.sources[index].splitlines()
+                if not line.lstrip().startswith(("%", "!"))
+            )
+            compile(source, f"notebook-cell-{index}", "exec")
+
+    def test_ui_is_pinned_and_personalized(self):
+        self.assertIn("gradio==6.33.0", self.all_source)
+        self.assertIn('title="Inventory Lab"', self.all_source)
+        self.assertIn("direction: rtl", self.all_source)
+        self.assertIn("primary_hue=\"teal\"", self.all_source)
+        self.assertIn("התאריך המדומה", self.all_source)
+        self.assertIn("יתרת תקציב", self.all_source)
+        self.assertIn("מצב מלאי", self.all_source)
+        self.assertIn("Respond in Hebrew unless the user asks for another language.", self.all_source)
+
+    def test_same_graph_and_checkpoint_restore_are_used(self):
+        self.assertIn("AGENT.stream(", self.all_source)
+        self.assertIn("AGENT.get_state(", self.all_source)
+        self.assertIn("gr.BrowserState(\"\", storage_key=\"inventory-lab-thread-id\")", self.all_source)
+        self.assertIn("_checkpoint_chat_history", self.all_source)
+
+    def test_human_controls_are_not_model_tools(self):
+        tool_cell = self.sources[10]
+        self.assertIn('"reset_scenario"', self.sources[14])
+        self.assertIn("SERVICE.reset_scenario(scenario)", self.all_source)
+        self.assertIn("advance_clock_and_receive(int(days))", self.all_source)
+        self.assertNotIn('("reset_scenario",', tool_cell)
+        self.assertNotIn('("advance_clock",', tool_cell)
+
+    def test_tool_activity_is_visible_without_model_reasoning(self):
+        self.assertIn("_tool_call_chat_message", self.all_source)
+        self.assertIn("_tool_result_chat_message", self.all_source)
+        self.assertNotIn("encrypted_content", self.all_source)
+        self.assertIn("api_visibility=\"private\"", self.all_source)
+        self.assertIn("share=True", self.all_source)
+
+
+if __name__ == "__main__":
+    unittest.main()
