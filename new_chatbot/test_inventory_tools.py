@@ -6,6 +6,7 @@ import unittest
 
 from inventory_tools import (
     InventoryService,
+    apply_lead_time_overrides,
     average_daily_demand,
     basket_cost,
     choose_supplier_option,
@@ -86,6 +87,20 @@ class ArithmeticTests(unittest.TestCase):
         suppliers = [{"supplier_id": "NORTH", "lead_time_days": 2},
                      {"supplier_id": "WEST", "lead_time_days": 3}]
         self.assertEqual(choose_supplier_option(suppliers, {"NORTH": 21})["supplier_id"], "WEST")
+
+    def test_supplier_options_apply_evidence_without_changing_master_lead_time(self):
+        options = [{"supplier_id": "NORTH", "lead_time_days": 2},
+                   {"supplier_id": "WEST", "lead_time_days": 3}]
+        result = apply_lead_time_overrides(options, {"NORTH": 21})
+        self.assertEqual(result[0]["lead_time_days"], 21)
+        self.assertEqual(result[0]["master_lead_time_days"], 2)
+        self.assertEqual(result[0]["lead_time_override_days"], 21)
+        self.assertEqual(options[0]["lead_time_days"], 2)
+        with self.assertRaises(ValueError):
+            apply_lead_time_overrides(options, {"UNKNOWN": 21})
+        for invalid in (True, -1, 367, 2.5):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                apply_lead_time_overrides(options, {"NORTH": invalid})
 
     def test_feasible_quantities_respect_moq_pack_and_cap(self):
         candidates = feasible_quantities(Decimal(107), pack_size=50, moq_units=100, cap_units=1200)

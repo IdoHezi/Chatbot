@@ -220,6 +220,54 @@ class InventoryDatabaseTests(unittest.TestCase):
             """).fetchone()[0]
             self.assertEqual(rows, 12 * 16)
 
+    def test_clock_messages_are_seeded_dated_and_leave_supplier_master_unchanged(self):
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            master_before = conn.execute("""
+                select supplier_id, sku, lead_time_days
+                  from inventory.supplier_products
+                 order by supplier_id, sku
+            """).fetchall()
+            first = conn.execute("select inventory.advance_clock(7)").fetchone()[0]
+            self.assertEqual(first["messages_added"], 7)
+            first_messages = conn.execute("""
+                select message_id, supplier_id, subject, body, message_date
+                  from inventory.supplier_messages m
+                  join inventory.demo_state d on d.run_id=m.run_id
+                 where d.singleton and (
+                    m.subject like 'Reported lead-time update for %'
+                    or m.subject like 'Price notice for %'
+                    or m.subject like 'Routine availability confirmation for %'
+                 )
+                 order by message_date, subject
+            """).fetchall()
+            self.assertEqual(len(first_messages), 7)
+            self.assertEqual(
+                [row["message_date"] for row in first_messages],
+                [date(2026, 3, day) for day in range(1, 8)],
+            )
+            master_after = conn.execute("""
+                select supplier_id, sku, lead_time_days
+                  from inventory.supplier_products
+                 order by supplier_id, sku
+            """).fetchall()
+            self.assertEqual(master_before, master_after)
+
+            conn.execute("select inventory.reset_demo('budget')")
+            replay = conn.execute("select inventory.advance_clock(7)").fetchone()[0]
+            self.assertEqual(replay["messages_added"], 7)
+            replay_messages = conn.execute("""
+                select message_id, supplier_id, subject, body, message_date
+                  from inventory.supplier_messages m
+                  join inventory.demo_state d on d.run_id=m.run_id
+                 where d.singleton and (
+                    m.subject like 'Reported lead-time update for %'
+                    or m.subject like 'Price notice for %'
+                    or m.subject like 'Routine availability confirmation for %'
+                 )
+                 order by message_date, subject
+            """).fetchall()
+            self.assertEqual(first_messages, replay_messages)
+
     def test_fixture_counts_and_privileges(self):
         with psycopg.connect(TEST_DATABASE_URL) as conn:
             counts = conn.execute("""
