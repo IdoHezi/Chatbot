@@ -1,0 +1,5 @@
+# Part 5 — Cancel a sent purchase order
+
+Add a typed `cancel_purchase_order` model tool and update the agent instructions. It may cancel only a simulated order that was sent but has not been received. Require a clear reason grounded in evidence, such as a supplier delay that makes the arrival date unsuitable. Keep the order and its lines in history, record the simulated cancellation date and reason, and release its shared-budget and cumulative-quantity reservations. Repeating the same cancellation with the same reason must be idempotent; a changed reason, draft order, or received order must be rejected. Canceled orders must not count as inventory in transit, budget used, or cumulative cap usage. Do not expose reset or clock controls as model tools.
+
+Update the Gradio dashboard and tool trace as needed so the learner can see the cancellation and its result. Add database integration tests for eligibility, replay, retained history, and budget/cap release. Regenerate the self-contained Colab notebook, clear outputs, validate its code cells, and run local tests. Present the migration for review before applying it to Supabase.

@@ -63,6 +63,19 @@ class InventoryLabNotebookTests(unittest.TestCase):
         self.assertNotIn('("reset_scenario",', tool_cell)
         self.assertNotIn('("advance_clock",', tool_cell)
 
+    def test_cancel_order_tool_is_exposed_and_documented(self):
+        tool_names = {
+            "list_inventory", "get_sales_history", "get_supplier_options",
+            "get_supplier_messages", "estimate_demand", "calculate_eoq",
+            "reorder_point", "predict_stockout", "order_total_cost",
+            "plan_orders", "create_purchase_order", "send_purchase_order",
+            "cancel_purchase_order", "log_decision",
+        }
+        self.assertIn('assert len(MODEL_TOOLS) == 14', self.all_source)
+        self.assertIn('"cancel_purchase_order"', self.all_source)
+        self.assertIn("Never cancel a received order.", self.all_source)
+        self.assertEqual(len(tool_names), 14)
+
     def test_tool_activity_is_visible_without_model_reasoning(self):
         self.assertIn("_tool_call_chat_message", self.all_source)
         self.assertIn("_tool_result_chat_message", self.all_source)

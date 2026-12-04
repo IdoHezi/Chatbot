@@ -335,12 +335,13 @@ class InventoryService:
         state = self._state()
         orders = self._rows(
             self._table("purchase_orders")
-            .select("order_id,supplier_id,status,created_on,due_on,sent_on,total_amount")
+            .select("order_id,supplier_id,status,created_on,due_on,sent_on,cancelled_on,cancellation_reason,total_amount")
             .eq("run_id", state["run_id"])
             .order("created_on", desc=True)
             .execute()
         )
-        budget_used = sum((money(order["total_amount"]) for order in orders), ZERO)
+        budget_used = sum((money(order["total_amount"]) for order in orders
+                           if order["status"] != "cancelled"), ZERO)
         budget_limit = money(state["budget_limit"])
         return {
             "scenario_key": state["scenario_key"],
@@ -553,15 +554,22 @@ class InventoryService:
         overrides = dict(lead_time_overrides or {})
         excluded = dict(excluded_sale_ids or {})
         items = []
-        purchase_orders = self._rows(self._table("purchase_orders").select("total_amount")
+        purchase_orders = self._rows(self._table("purchase_orders").select("total_amount,status")
                                      .eq("run_id", state["run_id"]).execute())
-        spent = sum((money(o["total_amount"]) for o in purchase_orders), ZERO)
+        spent = sum((money(o["total_amount"]) for o in purchase_orders
+                     if o["status"] != "cancelled"), ZERO)
         remaining_budget = max(ZERO, money(state["budget_limit"]) - spent)
         lines_by_supplier: dict[str, list[dict[str, Any]]] = defaultdict(list)
         prices_by_supplier: dict[str, dict[str, Sequence[Mapping[str, Any]]]] = defaultdict(dict)
         supplier_terms: dict[str, dict[str, Any]] = {}
-        already_ordered_rows = self._rows(self._table("po_lines").select("sku,quantity")
-                                          .eq("run_id", state["run_id"]).execute())
+        active_orders = self._rows(self._table("purchase_orders").select("order_id")
+                                   .eq("run_id", state["run_id"])
+                                   .in_("status", ["draft", "sent", "received"]).execute())
+        active_order_ids = [order["order_id"] for order in active_orders]
+        already_ordered_rows = (self._rows(self._table("po_lines").select("sku,quantity")
+                                  .eq("run_id", state["run_id"])
+                                  .in_("order_id", active_order_ids).execute())
+                                if active_order_ids else [])
         already_ordered: dict[str, int] = defaultdict(int)
         coverage_warnings = []
         for row in already_ordered_rows:
@@ -726,6 +734,14 @@ class InventoryService:
     def send_purchase_order(self, order_id: str) -> dict[str, Any]:
         return self._rpc("send_purchase_order", {"p_order_id": order_id})
 
+    def cancel_purchase_order(self, order_id: str, reason: str) -> dict[str, Any]:
+        """Cancel a sent, not-yet-received simulated purchase order."""
+        if not reason or len(reason.strip()) < 5 or len(reason.strip()) > 1000:
+            raise ValueError("provide a cancellation reason between 5 and 1000 characters")
+        return self._rpc("cancel_purchase_order", {
+            "p_order_id": order_id, "p_reason": reason.strip()
+        })
+
     def log_decision(self, action: str, rationale: str,
                      evidence: Mapping[str, Any] | None = None) -> str:
         return self._rpc("log_decision", {"p_action": action, "p_rationale": rationale,
@@ -743,7 +759,7 @@ class InventoryService:
 
 
 def build_model_tools(service: InventoryService) -> list[Any]:
-    """Return exactly the assignment's 13 typed model-facing tools."""
+    """Return exactly the assignment's 14 typed model-facing tools."""
     try:
         from langchain_core.tools import StructuredTool
         from pydantic import BaseModel, Field
@@ -793,6 +809,11 @@ def build_model_tools(service: InventoryService) -> list[Any]:
     class SendArgs(BaseModel):
         order_id: str
 
+    class CancelArgs(BaseModel):
+        order_id: str
+        reason: str = Field(min_length=5, max_length=1000,
+                            description="Evidence-based reason for canceling this sent, unreceived order.")
+
     class DecisionArgs(BaseModel):
         action: str
         rationale: str
@@ -815,6 +836,7 @@ def build_model_tools(service: InventoryService) -> list[Any]:
         ("plan_orders", "Build an explainable urgency-first deadline plan using each sent order on its due date, and report coverage gaps; this heuristic is not globally optimal.", service.plan_orders, PlanArgs),
         ("create_purchase_order", "Create a priced simulated draft through the validated database RPC; budgets/caps are DB-enforced.", service.create_purchase_order, OrderArgs),
         ("send_purchase_order", "Send a simulated purchase order through the idempotent database RPC.", service.send_purchase_order, SendArgs),
+        ("cancel_purchase_order", "Cancel a sent simulated order that has not been received. Provide evidence and a clear reason; budget and cumulative cap reservations are released.", service.cancel_purchase_order, CancelArgs),
         ("log_decision", "Record the agent's action, rationale, and evidence in the active run.", service.log_decision, DecisionArgs),
     ]
     def json_safe(value: Any) -> Any:

@@ -32,7 +32,7 @@ class InventoryDatabaseTests(unittest.TestCase):
         "stock": ("run_id", "sku", "on_hand_units", "safety_stock_units"),
         "sales_history": ("run_id", "sale_id", "sku", "sale_date", "units", "unmet_units", "annotation"),
         "supplier_messages": ("run_id", "message_id", "scenario_key", "supplier_id", "subject", "body", "message_date"),
-        "purchase_orders": ("run_id", "order_id", "supplier_id", "status", "idempotency_key", "request_payload", "created_on", "due_on", "sent_on", "received_on", "merchandise_total", "order_fee", "shipping_fee"),
+        "purchase_orders": ("run_id", "order_id", "supplier_id", "status", "idempotency_key", "request_payload", "created_on", "due_on", "sent_on", "received_on", "cancelled_on", "cancellation_reason", "merchandise_total", "order_fee", "shipping_fee"),
         "po_lines": ("run_id", "order_id", "sku", "quantity", "unit_price"),
         "agent_decisions": ("run_id", "decision_id", "scenario_key", "action", "rationale", "evidence", "created_at"),
     }
@@ -152,6 +152,81 @@ class InventoryDatabaseTests(unittest.TestCase):
             self.assertEqual(replay_receipt["orders_received"], 0)
             stock = conn.execute("select on_hand_units from inventory.stock where sku='PEN-BLU'").fetchone()[0]
             self.assertEqual(stock, 268)  # 200 + receipt 100 - March 1/2 sales 32.
+
+    def test_cancel_sent_order_is_repeat_safe_and_releases_cap_and_budget(self):
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            conn.execute("update inventory.demo_state set budget_limit=200 where singleton")
+            first = self._create(conn, "DESK", "cancel-budget", [{"sku": "PEN-BLU", "quantity": 100}])
+            conn.execute("select inventory.send_purchase_order(%s::uuid)", (first["order_id"],))
+            with conn.transaction():
+                conn.execute("SAVEPOINT budget_reserved")
+                with self.assertRaises(psycopg.Error):
+                    self._create(conn, "DESK", "blocked-by-budget", [{"sku": "PEN-BLU", "quantity": 100}])
+                conn.execute("ROLLBACK TO SAVEPOINT budget_reserved")
+
+            canceled = conn.execute(
+                "select inventory.cancel_purchase_order(%s::uuid, %s)",
+                (first["order_id"], "Supplier delay makes delivery too late"),
+            ).fetchone()[0]
+            self.assertEqual(canceled["status"], "cancelled")
+            self.assertFalse(canceled["idempotent_replay"])
+            replay = conn.execute(
+                "select inventory.cancel_purchase_order(%s::uuid, %s)",
+                (first["order_id"], "Supplier delay makes delivery too late"),
+            ).fetchone()[0]
+            self.assertTrue(replay["idempotent_replay"])
+            # The cancelled row and its lines remain auditable, but no longer reserve budget/cap.
+            active_budget = conn.execute("""
+                select sum(total_amount) from inventory.purchase_orders
+                 where run_id=(select run_id from inventory.demo_state where singleton)
+                   and status <> 'cancelled'
+            """).fetchone()[0]
+            self.assertEqual(active_budget, None)
+            second = self._create(conn, "DESK", "after-cancel-budget", [{"sku": "PEN-BLU", "quantity": 100}])
+            self.assertEqual(second["status"], "draft")
+            history = conn.execute("""
+                select status, cancellation_reason, cancelled_on from inventory.purchase_orders
+                 where order_id=%s::uuid
+            """, (first["order_id"],)).fetchone()
+            self.assertEqual(history[0:2], ("cancelled", "Supplier delay makes delivery too late"))
+            self.assertIsNotNone(history[2])
+
+            conn.execute("update inventory.demo_state set budget_limit=20000 where singleton")
+            capped = self._create(conn, "DESK", "cancel-cap-700", [{"sku": "PEN-BLU", "quantity": 700}])
+            conn.execute("select inventory.send_purchase_order(%s::uuid)", (capped["order_id"],))
+            conn.execute("select inventory.cancel_purchase_order(%s::uuid, %s)",
+                         (capped["order_id"], "New evidence shows the delivery misses the need date"))
+            cap_released = self._create(conn, "DESK", "after-cap-cancel-700", [{"sku": "PEN-BLU", "quantity": 700}])
+            self.assertEqual(cap_released["status"], "draft")
+
+    def test_cancel_rejects_draft_received_and_changed_reason(self):
+        with psycopg.connect(TEST_DATABASE_URL) as conn:
+            draft = self._create(conn, "DESK", "cancel-draft", [{"sku": "PEN-BLU", "quantity": 100}])
+            with conn.transaction():
+                conn.execute("SAVEPOINT invalid_cancel")
+                with self.assertRaises(psycopg.Error):
+                    conn.execute("select inventory.cancel_purchase_order(%s::uuid, %s)",
+                                 (draft["order_id"], "Not sent yet"))
+                conn.execute("ROLLBACK TO SAVEPOINT invalid_cancel")
+            conn.execute("select inventory.send_purchase_order(%s::uuid)", (draft["order_id"],))
+            conn.execute("select inventory.cancel_purchase_order(%s::uuid, %s)",
+                         (draft["order_id"], "Supplier delay evidence"))
+            with conn.transaction():
+                conn.execute("SAVEPOINT changed_reason")
+                with self.assertRaises(psycopg.Error):
+                    conn.execute("select inventory.cancel_purchase_order(%s::uuid, %s)",
+                                 (draft["order_id"], "Different supplier delay"))
+                conn.execute("ROLLBACK TO SAVEPOINT changed_reason")
+
+            received = self._create(conn, "NORTH", "cancel-received", [{"sku": "PAPER-A4", "quantity": 100}])
+            conn.execute("select inventory.send_purchase_order(%s::uuid)", (received["order_id"],))
+            conn.execute("select inventory.advance_clock(3)")
+            with conn.transaction():
+                conn.execute("SAVEPOINT received_cancel")
+                with self.assertRaises(psycopg.Error):
+                    conn.execute("select inventory.cancel_purchase_order(%s::uuid, %s)",
+                                 (received["order_id"], "Too late to cancel now"))
+                conn.execute("ROLLBACK TO SAVEPOINT received_cancel")
 
     def test_weekly_sales_stockout_and_unmet_demand(self):
         with psycopg.connect(TEST_DATABASE_URL) as conn:

@@ -217,12 +217,17 @@ class ArithmeticTests(unittest.TestCase):
                 self.filters[key] = value
                 return self
 
+            def in_(self, key, values):
+                self.filters[key] = set(values)
+                return self
+
             def limit(self, _count):
                 return self
 
             def execute(self):
                 return Response([row for row in self.rows
-                                 if all(row.get(k) == v for k, v in self.filters.items())])
+                                 if all(row.get(k) in v if isinstance(v, set) else row.get(k) == v
+                                        for k, v in self.filters.items())])
 
         class DueAwareService(InventoryService):
             def _state(self):
@@ -232,8 +237,9 @@ class ArithmeticTests(unittest.TestCase):
 
             def _table(self, name):
                 rows = {
-                    "purchase_orders": [{"run_id": "run", "total_amount": Decimal("0.00")}],
-                    "po_lines": [{"run_id": "run", "sku": "PAPER-A4", "quantity": 200}],
+                    "purchase_orders": [{"run_id": "run", "order_id": "o1", "status": "sent",
+                                         "total_amount": Decimal("0.00")}],
+                    "po_lines": [{"run_id": "run", "order_id": "o1", "sku": "PAPER-A4", "quantity": 200}],
                     "products": [{"sku": "PAPER-A4", "cumulative_cap_units": 1200}],
                 }.get(name, [])
                 return Query(rows)
@@ -320,6 +326,7 @@ class DashboardSnapshotTests(unittest.TestCase):
                 self.orders = [
                     {"order_id": "order-1", "status": "sent", "total_amount": Decimal("123.45")},
                     {"order_id": "order-2", "status": "draft", "total_amount": Decimal("67.89")},
+                    {"order_id": "order-3", "status": "cancelled", "total_amount": Decimal("900.00")},
                 ]
 
             def _state(self):
@@ -336,8 +343,23 @@ class DashboardSnapshotTests(unittest.TestCase):
         self.assertEqual(snapshot["scenario_key"], "budget")
         self.assertEqual(snapshot["budget_used"], Decimal("191.34"))
         self.assertEqual(snapshot["budget_remaining"], Decimal("19808.66"))
-        self.assertEqual(len(snapshot["orders"]), 2)
+        self.assertEqual(len(snapshot["orders"]), 3)
         self.assertEqual(snapshot["inventory"][0]["sku"], "PAPER-A4")
+
+    def test_cancel_purchase_order_calls_validated_rpc(self):
+        class CancelService(InventoryService):
+            def _rpc(self, name, params):
+                self.call = (name, params)
+                return {"status": "cancelled"}
+
+        service = CancelService(None)
+        self.assertEqual(service.cancel_purchase_order("order-1", "Supplier delay evidence"),
+                         {"status": "cancelled"})
+        self.assertEqual(service.call, ("cancel_purchase_order", {
+            "p_order_id": "order-1", "p_reason": "Supplier delay evidence"
+        }))
+        with self.assertRaises(ValueError):
+            service.cancel_purchase_order("order-1", "no")
 
 
 if __name__ == "__main__":
