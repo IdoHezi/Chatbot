@@ -15,6 +15,8 @@ from inventory_tools import (
     feasible_quantities,
     forecast_stockout,
     money,
+    project_inventory_coverage,
+    quantity_due_by_date,
     reorder_point,
     select_unit_price,
 )
@@ -147,6 +149,138 @@ class ArithmeticTests(unittest.TestCase):
         forecast = forecast_stockout(10, 0, Decimal(5), date(2026, 3, 1), 3,
             [{"due_on": "2026-03-02", "quantity": 10}])
         self.assertEqual(forecast.stockout_date, date(2026, 3, 4))
+
+    def test_late_receipt_is_not_counted_before_its_due_date(self):
+        receipts = [{"due_on": "2026-03-12", "quantity": 200}]
+        self.assertEqual(quantity_due_by_date(receipts, date(2026, 3, 4)), 0)
+        self.assertEqual(quantity_due_by_date(receipts, date(2026, 3, 12)), 200)
+
+    def test_deadline_coverage_reports_gap_before_late_receipt(self):
+        result = project_inventory_coverage(
+            160, 20, date(2026, 3, 1), 14,
+            [{"due_on": "2026-03-12", "quantity": 200}],
+        )
+        self.assertEqual(result["first_uncovered_date"], date(2026, 3, 9))
+        self.assertEqual(result["projected_unmet_units"], Decimal(60))
+        self.assertEqual(result["projected_on_hand"], Decimal(140))
+
+    def test_overdue_sent_receipt_is_available_from_the_current_date(self):
+        result = project_inventory_coverage(
+            0, 5, date(2026, 3, 1), 1,
+            [{"due_on": "2026-02-28", "quantity": 10}],
+        )
+        self.assertEqual(result["projected_unmet_units"], Decimal(0))
+        self.assertEqual(result["projected_on_hand"], Decimal(5))
+
+    def test_reorder_point_excludes_order_arriving_after_stockout(self):
+        class DueAwareService(InventoryService):
+            def _state(self):
+                return {"simulated_date": "2026-03-01"}
+
+            def list_inventory(self):
+                return [{"sku": "PAPER-A4", "on_hand_units": 80,
+                         "safety_stock_units": 40, "on_order": 200,
+                         "inventory_position": 280}]
+
+            def get_supplier_options(self, _sku, _quantity):
+                return [{"supplier_id": "NORTH", "lead_time_days": 3}]
+
+            def estimate_demand(self, _sku):
+                return {"average_daily_demand": Decimal(20)}
+
+            def _scheduled_receipts(self, _sku):
+                return getattr(self, "receipts", [{"due_on": "2026-03-12", "quantity": 200}])
+
+            def predict_stockout(self, _sku, _lead_time_days):
+                return {"stockout_date": date(2026, 3, 4)}
+
+        result = DueAwareService(None).reorder_point("PAPER-A4", "NORTH")
+        self.assertEqual(result["reorder_point"], Decimal(100))
+        self.assertEqual(result["inventory_position"], 80)
+        self.assertEqual(result["all_sent_on_order"], 200)
+        self.assertTrue(result["below_reorder_point"])
+
+    def test_plan_warns_when_existing_receipt_arrives_after_stockout(self):
+        class Response:
+            def __init__(self, rows):
+                self.data = rows
+
+        class Query:
+            def __init__(self, rows):
+                self.rows = rows
+                self.filters = {}
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def eq(self, key, value):
+                self.filters[key] = value
+                return self
+
+            def limit(self, _count):
+                return self
+
+            def execute(self):
+                return Response([row for row in self.rows
+                                 if all(row.get(k) == v for k, v in self.filters.items())])
+
+        class DueAwareService(InventoryService):
+            def _state(self):
+                return {"run_id": "run", "scenario_key": "budget",
+                        "simulated_date": "2026-03-01", "deadline": "2026-03-15",
+                        "budget_limit": Decimal("300.00")}
+
+            def _table(self, name):
+                rows = {
+                    "purchase_orders": [{"run_id": "run", "total_amount": Decimal("0.00")}],
+                    "po_lines": [{"run_id": "run", "sku": "PAPER-A4", "quantity": 200}],
+                    "products": [{"sku": "PAPER-A4", "cumulative_cap_units": 1200}],
+                }.get(name, [])
+                return Query(rows)
+
+            def list_inventory(self):
+                return [{"sku": "PAPER-A4", "on_hand_units": 160,
+                         "safety_stock_units": 40, "on_order": 200,
+                         "inventory_position": 360}]
+
+            def estimate_demand(self, _sku, _excluded=()):
+                return {"average_daily_demand": Decimal(20)}
+
+            def _scheduled_receipts(self, _sku):
+                return getattr(self, "receipts", [{"due_on": "2026-03-12", "quantity": 200}])
+
+            def get_supplier_options(self, _sku, _quantity):
+                return [{"supplier_id": "NORTH", "lead_time_days": 2,
+                         "pack_size": 50, "moq_units": 100,
+                         "price_breaks": [{"minimum_quantity": 1, "unit_price": "5.60"}],
+                         "ordering_fee": Decimal("20"), "shipping_fee": Decimal("30"),
+                         "free_shipping_threshold": Decimal("600")}]
+
+            def predict_stockout(self, _sku, _lead_time_days):
+                return {"stockout_date": date(2026, 3, 9), "days_to_stockout": 8,
+                        "delivery_gap_days": 0}
+
+        result = DueAwareService(None).plan_orders()
+        warning = next(item for item in result["coverage_warnings"]
+                       if item["sku"] == "PAPER-A4")
+        self.assertEqual(warning["first_uncovered_date"], date(2026, 3, 9))
+        self.assertEqual(warning["projected_unmet_units"], Decimal(60))
+        self.assertIn("PAPER-A4", [item["sku"] for item in result["items"]])
+        self.assertEqual(result["remaining_budget_before_plan"], Decimal("300.00"))
+        self.assertEqual(len(result["orders"]), 0)
+        self.assertIn("PAPER-A4", [item["sku"] for item in result["skipped"]])
+
+        late_service = DueAwareService(None)
+        late_service.receipts = [{"due_on": "2026-03-16", "quantity": 200}]
+        late_warning = next(item for item in late_service.plan_orders()["coverage_warnings"]
+                            if item["sku"] == "PAPER-A4")
+        self.assertEqual(late_warning["projected_unmet_units"], Decimal(120))
+
+        no_order_service = DueAwareService(None)
+        no_order_service.receipts = []
+        no_order_warning = next(item for item in no_order_service.plan_orders()["coverage_warnings"]
+                                if item["sku"] == "PAPER-A4")
+        self.assertEqual(no_order_warning["projected_unmet_units"], Decimal(120))
 
     def test_delivery_gap_is_reported(self):
         forecast = forecast_stockout(10, 0, Decimal(5), date(2026, 3, 1), 4)
