@@ -12,4 +12,4 @@ The migration is recorded in the selected Supabase project as version `202612041
 
 Stage 5 adds a typed `cancel_purchase_order` tool for sent orders that have not been received. The simulated cancellation date and reason remain on the order history. Database budget and cumulative-cap checks, as well as notebook planning totals, exclude canceled orders so their reservations are released. The standalone Colab notebook exposes 14 model-facing tools after this stage.
 
-Migration `202612041800_cancel_purchase_orders.sql` is prepared for review and has not yet been applied to Supabase. Apply it only after reviewing the full SQL; then record the migration version returned by the project.
+Migration file `202612041800_cancel_purchase_orders.sql` was applied to the selected Supabase project as version `20261204160728` (`cancel_purchase_orders`).
